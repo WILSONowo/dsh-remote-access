@@ -527,7 +527,9 @@ export const apply = (ctx) => {
   const directGateway = createGateway(webServer, false);
   const directTerminator = createSecureTerminator(secureMaterial, directGateway.gateway);
   const directEndpoint = createDirectSecureEndpoint(directTerminator);
-  const secureRoute = { kind: "upgrade", path: SECURE_PATH, handler: (req, socket, head) => directEndpoint.handleUpgrade(req, socket, head) };
+  // DSH 0.3 checks browser credentials before dispatch. The outer WS carries
+  // only TLS bytes. The private gateway authenticates the decrypted requests.
+  const secureRoute = { kind: "upgrade", path: SECURE_PATH, auth: "anonymous", handler: (req, socket, head) => directEndpoint.handleUpgrade(req, socket, head) };
   disposers.push(typeof webServer.registerUpgrade === "function" ? webServer.registerUpgrade(secureRoute) : webServer.register(secureRoute));
   ctx.effect(() => () => { directEndpoint.close(); directTerminator.close(); void directGateway.close(); }, "dsh-remote-access: direct secure channel");
 
@@ -784,13 +786,16 @@ export const apply = (ctx) => {
   });
 
   let nativeRequestRejection;
-  const unauthorized = (req) => {
+  const unauthorized = (req, hostPeer) => {
     if (security.remoteBlocked(req)) return true;
     if (security.authorize(req)) return false;
     // Preserve native desktop browser authentication for the host-owned API.
     // Plugin admin routes must still pass the stricter local-admin boundary.
     const path = new URL(req.url, "http://localhost").pathname;
     if (path.startsWith("/api/remote-access/")) return true;
+    // DSH 0.3 passes the authenticated Peer to the handler. Only the host
+    // supplies this argument, never the phone gateway or an HTTP header.
+    if (hostPeer?.principal && !hostPeer.signal.aborted) return false;
     try {
       if (typeof nativeRequestRejection !== "function") return true;
       return nativeRequestRejection(req) !== undefined;
@@ -820,20 +825,20 @@ export const apply = (ctx) => {
   const rememberWrapper = (route, wrapped) => { originals.set(wrapped, route); return wrapped; };
   const wrapHttp = (route) => rememberWrapper(route, ({
     ...route,
-    handler: (req, res) => {
+    handler: (req, res, hostPeer) => {
       if (security.remoteBlocked(req)) return rejectHttp(res, true);
-      if (unauthorized(req)) return rejectHttp(res, false, req);
+      if (unauthorized(req, hostPeer)) return rejectHttp(res, false, req);
       security.track(req, res);
-      return route.handler(req, res);
+      return route.handler(req, res, hostPeer);
     },
   }));
   const wrapUpgrade = (route) => rememberWrapper(route, ({
     ...route,
-    handler: (req, socket, head) => {
+    handler: (req, socket, head, hostPeer) => {
       if (security.remoteBlocked(req)) return rejectUpgrade(socket, true);
-      if (unauthorized(req)) return rejectUpgrade(socket, false, req);
+      if (unauthorized(req, hostPeer)) return rejectUpgrade(socket, false, req);
       security.track(req, socket);
-      return route.handler(req, socket, head);
+      return route.handler(req, socket, head, hostPeer);
     },
   }));
   const proxyTable = (table, wrap) =>
@@ -879,7 +884,8 @@ export const apply = (ctx) => {
   relay = createRelayManager(home, webServer, reg, secureMaterial, security.generatePairTicket, security.isEnabled);
   // Modern desktop services are optional so legacy hosts retain their carrier.
   if (typeof ctx.inject === "function") ctx.inject(["typertGateway", "connection"], modernCtx => {
-    const nativeCheck = req => modernCtx.connection.requestRejection(req);
+    const nativeCheck = typeof modernCtx.connection.requestRejection === "function"
+      ? req => modernCtx.connection.requestRejection(req) : undefined;
     nativeRequestRejection = nativeCheck;
     const routes = [];
     const adapter = createModernAdapter(modernCtx, route => {

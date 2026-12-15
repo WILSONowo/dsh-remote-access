@@ -26,7 +26,7 @@ export function requiresSecureChannel(req: Request): boolean {
 export const VALID_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export type Request = IncomingMessage & { [RELAY_REQUEST]?: boolean; [SECURE_CHANNEL]?: boolean; [DEVICE_ID]?: string };
 type Device = { deviceId: string; name: string; at: number; lastConnectedAt?: number; tokenHash: string };
-type Route = { kind: string; path: string; handler: (req: Request, res: ServerResponse) => unknown };
+type Route = { kind: string; path: string; auth?: 'anonymous'; handler: (req: Request, res: ServerResponse) => unknown };
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const equal = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
 const fresh = () => randomBytes(32).toString('hex');
@@ -178,6 +178,7 @@ export function createSecurity(home: string, register: (route: Route) => void, o
   const rates = new Map<string, { at: number; count: number }>();
   const registerApi = (path: string, method: string | string[], fn: (req: Request, body: any, url: URL) => any) => register({
     kind: 'exact', path: '/api/remote-access/' + path,
+    ...(path === 'discovery/info' ? { auth: 'anonymous' as const } : {}),
     handler: async (req, res) => {
       if (!(Array.isArray(method) ? method.includes(req.method || '') : req.method === method)) return reply(res, 405, { error: 'method_not_allowed' });
       if (!settings.allowConnections && !isLocalAdmin(req)) return reply(res, 503, { ok: false, error: 'connections_disabled' });

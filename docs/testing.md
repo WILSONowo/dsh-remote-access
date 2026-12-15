@@ -6,6 +6,7 @@
 ```sh
 npm ci --legacy-peer-deps
 npm run build
+npm run build:client
 npm test
 ```
 
@@ -13,11 +14,13 @@ npm test
 
 这些测试默认跳过，不自动查找本机安装。显式设置以下环境变量后运行 `npm test`：
 
-- `DSH_TEST_RUNTIME`：独立准备的 DeepSeek Harness `0.2.1-rc.5` SDK 的 `node_modules/@deepseek-ai` 目录。只包含包，不包含用户配置、会话或凭据。
+- `DSH_TEST_RUNTIME`：独立准备的 DeepSeek Harness SDK 的 `node_modules/@deepseek-ai` 目录。保留上两级的 `desktop-runtime.json`。只包含运行时文件，不包含用户配置、会话或凭据。
+- `DSH_APP_REPO`：Android 客户端仓库绝对路径，用于对比两端的协议样本。
 - `DSH_RELAY_BACKEND`：已运行 `npm ci` 和 `npm run build` 的 `dsh-remote-backend` 仓库绝对路径。
 - `OPENSSL_BIN`：OpenSSL 可执行文件路径；不设置时使用 PATH 中的 `openssl`。TLS 测试现场生成一天有效的临时证书并在结束后清理。
 
 SDK 测试使用实际协议类和合成业务服务；后端联调仅使用本机临时服务器。环境变量指向无效目录时测试失败。
+分别用 `0.2.2-rc.1` 和 `0.3.0-rc.2` 运行，检查模型目录从 `session/modelCatalog` 迁移到 `models/catalog` 后的两条路径。0.3 还检查插件版本声明、浏览器 HTTP 和 WebSocket 身份传递、管理接口的登录要求，以及手机无需浏览器登录就能建立加密连接。
 发布前可同时启用两项，验证 HTTP、WebSocket、SSE、设备隔离、证书验证和断线重连。
 
 远程请求在测试中一律经过真实的端到端安全通道（`test/secure-client.mjs`：WebSocket → 固定指纹的 TLS 1.3 → HTTP），并断言明文令牌被拒绝（426/401）。修改二维码格式或证书生成后，重新生成 `test/fixtures/pairing-compact.json`，并同步到 App 仓库的 `app/src/test/resources/`（另需同步 `secure-channel-vector.json`）。

@@ -15,6 +15,7 @@ export type Request = IncomingMessage & {
 type Route = {
     kind: string;
     path: string;
+    auth?: 'anonymous';
     handler: (req: Request, res: ServerResponse) => unknown;
 };
 export declare const reply: (res: ServerResponse, status: number, body: unknown) => void;

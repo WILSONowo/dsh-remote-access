@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote-access",
-  "version": "4.1.0",
-  "description": "Remote access to DSH: supports direct LAN connections, tunneling, and self-hosted servers, with protocol compatibility for 0.2.1-rc.5.",
+  "version": "4.1.1",
+  "description": "Encrypted remote access to DeepSeek Harness 0.2 and 0.3 over LAN or a self-hosted relay.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -46,8 +46,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1-rc.1",
-    "@deepseek-ai/dsh": "^0.1.0-rc.7 || ^0.2.1-rc.5",
-    "@deepseek-ai/dsh-tools": "^0.0.1-rc.1 || ^0.2.1-rc.5"
+    "@deepseek-ai/dsh": "^0.1.0-rc.7 || ^0.2.1-rc.5 || ^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.0.1-rc.1 || ^0.2.1-rc.5 || ^0.3.0-rc.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

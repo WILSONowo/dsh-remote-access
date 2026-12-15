@@ -13,7 +13,7 @@ import WebSocket from 'ws';
 import { createModernAdapter, assistantBaseline } from '../lib/modern.js';
 import { createSecurity, RELAY_REQUEST, SECURE_CHANNEL } from '../lib/security.js';
 import * as plugin from '../lib/index.js';
-import { listenLoopback } from './loopback.mjs';
+import { fetchCompatiblePort, listenLoopback } from './loopback.mjs';
 
 // Explicit isolated SDK fixture; no auto-discovery of installed apps or user data.
 const runtime = process.env.DSH_TEST_RUNTIME;
@@ -23,7 +23,19 @@ const sdk = p => import(pathToFileURL(join(runtime, p, 'lib/index.js')).href);
 const metadata = p => import(pathToFileURL(join(runtime, p, 'lib/typert.host.js')).href);
 const untilAbort = signal => signal.aborted ? Promise.resolve() : new Promise(r => signal.addEventListener('abort', r, { once: true }));
 
-test('0.2.1-rc.5 real Gateway + generated schemas: mobile RPC, history, WS, interactions and peer cleanup', { skip: !runtime && 'Set DSH_TEST_RUNTIME to an isolated SDK directory', timeout: 15000 }, async t => {
+const version = runtime && JSON.parse(readFileSync(join(runtime, 'dsh/package.json'), 'utf8')).version;
+const newer = version?.startsWith('0.3.');
+test('plugin manifest passes the DSH compatibility check without an exemption', { skip: !runtime }, async () => {
+  const boot = await sdk('dsh-app-boot');
+  if (!boot.evaluatePluginCompatibility) {
+    assert.ok(!newer, 'expected the 0.3 compatibility checker');
+    return;
+  }
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(boot.evaluatePluginCompatibility(manifest), undefined);
+});
+
+test('real Gateway + generated schemas: mobile RPC, history, WS, interactions and peer cleanup', { skip: !runtime && 'Set DSH_TEST_RUNTIME to an isolated SDK directory', timeout: 15000 }, async t => {
   const { Context } = await sdk('cordis');
   const { TypertRemoteService } = await sdk('dsh-typert-protocol');
   const { Peer } = await sdk('dsh-client-connection');
@@ -39,6 +51,7 @@ test('0.2.1-rc.5 real Gateway + generated schemas: mobile RPC, history, WS, inte
   ctx.plugin((await sdk('dsh-api-remote-access')).default);
   ctx.plugin((await sdk('dsh-api-gateway')).default, { websocketHeartbeatIntervalMs: 20000, streamInboxBytes: 1024 * 1024 });
   const registered = ['dsh-api-session-controller', 'dsh-api-workspace-controller', 'dsh-agent-preset-registry'];
+  if (newer) registered.push('dsh-api-settings-controller');
   for (const p of registered) ctx.typert.register((await metadata(p)).TYPERT);
   const calls = [];
   const durable = [0, 1, 2].map(seq => ({ type: 'user/message', seq, time: 1000 + seq, data: { content: [{ type: 'text', text: 'message ' + seq }] } }));
@@ -64,6 +77,10 @@ test('0.2.1-rc.5 real Gateway + generated schemas: mobile RPC, history, WS, inte
     async *follow(signal) { yield { type: 'baseline', value: { items: [], archivedSessionIds: [] } }; await untilAbort(signal); }
   }
   ctx.plugin(Sessions); ctx.plugin(Workspaces);
+  if (newer) ctx.plugin(class extends TypertRemoteService {
+    constructor(c) { super(c, 'modelController', { namespace: 'models' }); }
+    catalog() { calls.push({ method: 'catalog' }); return { default: { provider: 'test', model: 'test' }, routableProviders: ['test'], groups: [], failures: [] }; }
+  });
   const activePeers = new Set();
   // Real scoped Peers, but no browser authentication process or user home.
   const connection = { createPeer(options) {
@@ -121,10 +138,11 @@ test('0.2.1-rc.5 real Gateway + generated schemas: mobile RPC, history, WS, inte
   };
   assert.equal((await rpc('session.list')).items[0].sessionId, 's1');
   assert.equal(calls[0].principal.kind, 'owner');
+  assert.equal((await rpc('session.create', { cwd: '/fixture' })).sessionId, 's1');
   assert.deepEqual(await rpc('workspace.list'), { items: [], archivedSessionIds: [] });
   const beforeCatalog = calls.length;
   assert.deepEqual(await rpc('session.models', {}), { current: { provider: 'test', model: 'test' }, routable: true, groups: [], failures: [] });
-  assert.deepEqual(calls.slice(beforeCatalog), [{ method: 'modelCatalog' }]);
+  assert.deepEqual(calls.slice(beforeCatalog), [{ method: newer ? 'catalog' : 'modelCatalog' }]);
   assert.deepEqual(await rpc('session.models', { sessionId: 's1' }), { current: { provider: 'offline', model: 'custom' }, routable: false, groups: [], failures: [] });
   assert.deepEqual(calls.at(-1), { method: 'projections', request: { sessionId: 's1' } });
   const history = await rpc('session.history', { sessionId: 's1', beforeSeq: 2 });
@@ -177,15 +195,32 @@ test('0.2.1-rc.5 real Gateway + generated schemas: mobile RPC, history, WS, inte
   assert.equal((await http('/api/session.list', { type: 'client-request', rpcId: 'x', method: 'session.list', payload: {} }, token)).status, 401);
 });
 
-test('0.2.1-rc.5 actual WebServer/Connection: plugin mounting, native auth, relay RPC and hot-unload', { skip: (!runtime || !backend) && 'Set DSH_TEST_RUNTIME and DSH_RELAY_BACKEND', timeout: 15000 }, async t => {
+test('actual WebServer/Connection: plugin mounting, native auth, relay RPC and hot-unload', { skip: (!runtime || !backend) && 'Set DSH_TEST_RUNTIME and DSH_RELAY_BACKEND', timeout: 15000 }, async t => {
   const { Context } = await sdk('cordis');
-  const { HostConnectionService } = await sdk('dsh-client-connection');
+  const { HostConnectionService, ConnectionAuthentication } = await sdk('dsh-client-connection');
   const ctx = new Context();
   const home = mkdtempSync(join(tmpdir(), 'dsh-mount-'));
   const oldHome = process.env.DSH_HOME; process.env.DSH_HOME = home;
   t.after(async () => { await ctx.fiber.dispose(); if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome; rmSync(home, { recursive: true, force: true }); });
-  await ctx.plugin((await sdk('dsh-host-webserver')).default, { host: '127.0.0.1', port: 0, compression: 'none' }).await();
-  await ctx.plugin(c => { new HostConnectionService(c, ['browser.test'], { isAuthenticated: req => req.headers.cookie === 'fixture=browser', authenticateApi: () => undefined }); }).await();
+  const webServer = (await sdk('dsh-host-webserver')).default;
+  for (let attempt = 0; ; attempt++) {
+    const mount = ctx.plugin(webServer, { host: '127.0.0.1', port: 0, compression: 'none' });
+    await mount.await();
+    if (fetchCompatiblePort(Number(new URL(ctx.webServer.getOrigin()).port))) break;
+    await mount.dispose();
+    if (attempt >= 19) throw new Error('Could not allocate a Fetch-compatible SDK port');
+  }
+  let browserPeer;
+  if (newer) {
+    await ctx.plugin(c => { new ConnectionAuthentication(c); }).await();
+    await ctx.plugin({ inject: ['connection.authentication'], apply(c) {
+      const connection = new HostConnectionService(c, ['browser.test']);
+      browserPeer = connection.browserPeer;
+      c['connection.authentication'].register({ authenticate: req => req.headers.cookie === 'fixture=browser' ? browserPeer : undefined });
+    } }).await();
+  } else {
+    await ctx.plugin(c => { new HostConnectionService(c, ['browser.test'], { isAuthenticated: req => req.headers.cookie === 'fixture=browser', authenticateApi: () => undefined }); }).await();
+  }
   ctx.plugin((await sdk('dsh-typert-registry')).default);
   ctx.plugin((await sdk('dsh-api-remote-access')).default);
   ctx.plugin((await sdk('dsh-api-gateway')).default, { websocketHeartbeatIntervalMs: 20000, streamInboxBytes: 1024 * 1024 });
@@ -195,12 +230,12 @@ test('0.2.1-rc.5 actual WebServer/Connection: plugin mounting, native auth, rela
     constructor(c) { super(c, 'sessionController', { namespace: 'session' }); }
     list() { return { items: [{ sessionId: 'relay-sdk', updatedAt: 1, blank: false, running: false }] }; }
   });
-  const native = { kind: 'prefix', path: '/api', handler: (req, res) => {
-    const rejection = ctx.connection.requestRejection(req);
+  const native = { kind: 'prefix', path: '/api', handler: (req, res, peer) => {
+    const rejection = newer ? (peer === browserPeer ? undefined : 401) : ctx.connection.requestRejection(req);
     res.writeHead(rejection || 200); res.end(rejection ? 'unauthorized' : 'native browser');
   }};
   ctx.webServer.register(native);
-  const staticRoute = { kind: 'exact', path: '/assets/test.js', handler: (_, res) => res.end('static') };
+  const staticRoute = { kind: 'exact', path: '/assets/test.js', auth: 'anonymous', handler: (_, res) => res.end('static') };
   ctx.webServer.register(staticRoute);
   // Match the desktop launcher's argv layout while mounting the plugin into the isolated SDK.
   const runtimeDir = join(runtime, '..', '..');
@@ -225,19 +260,45 @@ test('0.2.1-rc.5 actual WebServer/Connection: plugin mounting, native auth, rela
   assert.equal(await (await get('/api/session/list', 'fixture=browser')).text(), 'native browser');
   assert.equal(await (await get('/api/commands/list', 'fixture=browser')).text(), 'native browser');
   assert.equal((await get('/api/remote-access/pair/code/current', 'fixture=browser')).status, 426);
+  const desktopHeaders = { Cookie: 'fixture=browser' };
+  if (newer) {
+    assert.equal((await fetch(base + '/api/remote-access/access/settings')).status, 401);
+    assert.equal((await fetch(base + '/api/remote-access/pair/code/current')).status, 401);
+    const disposeWs = ctx.webServer.registerUpgrade({
+      path: '/api/test-native-upgrade', auth: 'required',
+      handler: (_req, socket, _head, peer) => {
+        const status = peer === browserPeer ? '204 No Content' : '403 Forbidden';
+        socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n');
+      },
+    });
+    const upgrade = cookie => new Promise((resolve, reject) => {
+      httpGet(base + '/api/test-native-upgrade', { headers: {
+        Host: 'browser.test', Connection: 'Upgrade', Upgrade: 'websocket', Cookie: cookie,
+      } }, res => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+    });
+    assert.equal(await upgrade(''), 401);
+    assert.equal(await upgrade('fixture=browser'), 204);
+    disposeWs();
+    const discovery = await fetch(base + '/api/remote-access/discovery/info');
+    assert.equal((await discovery.json()).error, 'discovery_expired');
+    const untrusted = await fetch(base + '/api/remote-access/discovery/info', { headers: { Origin: 'http://untrusted.test' } });
+    assert.equal(untrusted.status, 403);
+  }
   // Phones reach the host only through the pinned TLS channel on the host port.
   const direct = base.replace(/^http/, 'ws') + '/api/remote-access/secure';
   const describe = await secureRequest(direct, '/api/host.describe', { method: 'POST', body: { type: 'client-request', rpcId: 'describe', method: 'host.describe' } });
   const description = describe.body.result.value;
   assert.equal(description.hostProtocol, 'typert');
   assert.equal(description.version, expectedVersion);
+  assert.equal(description.hostVerified, true);
+  assert.equal((await secureRequest(direct, '/api/session.list', { method: 'POST', body: {} })).status, 401);
   const { createRelayServer } = await import(pathToFileURL(join(backend, 'src/server.mjs')).href);
   const relay = createRelayServer({ registration: { enabled: true, database: ':memory:' }, allowInsecureLoopback: true });
   await listenLoopback(relay.server);
   t.after(() => relay.close());
   const relayUrl = `http://127.0.0.1:${relay.server.address().port}`;
   const post = async (url, body, token, extra = {}) => {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }, body: JSON.stringify(body) });
+    const r = await fetch(url, { method: 'POST', headers: { ...desktopHeaders, 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }, body: JSON.stringify(body) });
     return { status: r.status, body: await r.json() };
   };
   assert.equal((await post(base + '/api/remote-access/relay/config', { enabled: true, serverUrl: relayUrl, allowInsecureLoopback: true })).body.ok, true);
@@ -264,7 +325,7 @@ test('0.2.1-rc.5 actual WebServer/Connection: plugin mounting, native auth, rela
   await post(base + '/api/remote-access/access/settings', { allowConnections: false });
   assert.equal((await get('/api/session/list', 'fixture=browser')).status, 503, 'native auth must not bypass disabled remote access');
   assert.equal((await get('/assets/test.js')).status, 200);
-  assert.equal((await fetch(base + '/api/remote-access/access/settings')).status, 200, 'local settings must remain available');
+  assert.equal((await fetch(base + '/api/remote-access/access/settings', { headers: desktopHeaders })).status, 200, 'local settings must remain available');
   await post(base + '/api/remote-access/access/settings', { allowConnections: true });
   assert.equal(await (await get('/api/session/list', 'fixture=browser')).text(), 'native browser');
   await mounted.dispose();

@@ -17,7 +17,7 @@ test('settings dictionaries cover both languages and interpolate the same values
   assert.equal(detailKey('arbitrary private diagnostic'), 'certificateFailed');
 });
 
-test('0.2.1-rc.5 host locale drives navigation, settings, errors and interpolation without remounting', {
+test('SDK host locale drives navigation, settings, errors and interpolation without remounting', {
   skip: !process.env.DSH_TEST_RUNTIME && 'Set DSH_TEST_RUNTIME to an isolated SDK checkout',
 }, () => {
   let localeExports, plugin;

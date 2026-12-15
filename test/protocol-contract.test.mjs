@@ -40,6 +40,7 @@ function fakeHost() {
   const invokeResults = {
     'session/list': { items: [{ sessionId: 's1', updatedAt: 1006, running: false, blank: false }] },
     'session/modelCatalog': { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] },
+    'models/catalog': { default: { provider: 'new', model: 'm' }, routableProviders: ['new'], groups: [], failures: [] },
     'session/projections': { values: {} },
     'session/page': { records: events.slice(0, 2).map(event => ({ type: 'event', event })), hasMore: false },
     'session/create': { sessionId: 's9' },
@@ -141,6 +142,12 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
       assert.equal(JSON.parse(res.body).result.ok, true);
     }
     checkFixture('history-page.json', history);
+    ctx.typertGateway.claimsEndpoint = endpoint => endpoint === 'models/catalog';
+    const models = response();
+    await routes.get('exact /api/session.models').handler(request('/api/session.models', {
+      type: 'client-request', rpcId: 'catalog', method: 'session.models', payload: {},
+    }), models);
+    assert.equal(JSON.parse(models.body).result.value.current.provider, 'new');
 
     // The phone's event stream: interactions, host events and a followed session.
     const stream = response();
@@ -174,7 +181,7 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
 test('protocol contract: verified DSH series match protocol-contract.json', () => {
   assert.deepEqual(VERIFIED_HOST_SERIES, contract.verifiedHostSeries);
   for (const v of contract.verifiedHostVersions) assert.equal(hostVerified(v), true, v);
-  assert.equal(hostVerified('0.3.0'), false);
+  assert.equal(hostVerified('0.4.0'), false);
   assert.equal(hostVerified('0.20.1'), false);
   assert.equal(hostVerified(undefined), null);
 });

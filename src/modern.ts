@@ -7,7 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { DEVICE_ID, type Request, reply } from './security.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-// Compatibility carrier for DSH 0.2.1-rc.5. All business calls go through
+// Compatibility carrier for DSH 0.2 and 0.3. All business calls go through
 // Typert validation and invocation scopes, never directly to host services.
 const RPCS = [
   'session.list', 'session.search', 'session.create', 'session.history',
@@ -18,7 +18,7 @@ const RPCS = [
   'agentPreset.list', 'host.listDirectory',
 ];
 /** DSH release series this adapter has been verified against; keep in sync with protocol-contract.json. */
-export const VERIFIED_HOST_SERIES = ['0.2'];
+export const VERIFIED_HOST_SERIES = ['0.2', '0.3'];
 export const hostVerified = (version: string | undefined) =>
   version === undefined ? null : VERIFIED_HOST_SERIES.some(series => version.startsWith(series + '.'));
 type Peer = { signal: AbortSignal; dispose(): Promise<void> };
@@ -120,7 +120,10 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
         return { events: page.records.filter((r: any) => r.type === 'event').map((r: any) => ({ event: r.event })), hasMore: page.hasMore, projections: snapshot.projections };
       }
       case 'session.models': {
-        const catalog = await invoke(p, signal, 'session/modelCatalog', {});
+        // DSH 0.3 moved the catalog to the settings controller. Probe the
+        // active Gateway so web hosts without desktop-runtime.json work too.
+        const endpoint = gateway.claimsEndpoint?.('models/catalog') ? 'models/catalog' : 'session/modelCatalog';
+        const catalog = await invoke(p, signal, endpoint, {});
         const projections = request.sessionId === undefined ? undefined
           : await invoke(p, signal, 'session/projections', { request: { sessionId: request.sessionId } });
         const current = projections?.values?.modelSelection?.next ?? projections?.values?.modelSelection?.lastUsed ?? catalog.default;
@@ -178,13 +181,13 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
     if (sessions.size > 8) sessions.delete(sessions.keys().next().value!);
     for (const s of streams) if (s.device === device) follow(s, sessionId);
   }
-  function fallback(req: Request, res: ServerResponse) {
+  function fallback(req: Request, res: ServerResponse, hostPeer?: Peer) {
     // Native browser RPCs keep their normal Host authentication and envelope.
     const routes = [...ctx.webServer.prefixes.values()].filter((r: any) => req.url?.startsWith(r.path)).sort((a: any, b: any) => b.path.length - a.path.length);
-    return routes[0] ? (routes[0] as any).handler(req, res) : reply(res, 401, { error: 'device_token_required' });
+    return routes[0] ? (routes[0] as any).handler(req, res, hostPeer) : reply(res, 401, { error: 'device_token_required' });
   }
-  for (const method of RPCS) register({ kind: 'exact', path: '/api/' + method, handler: async (req: Request, res: ServerResponse) => {
-    if (!req[DEVICE_ID]) return fallback(req, res);
+  for (const method of RPCS) register({ kind: 'exact', path: '/api/' + method, handler: async (req: Request, res: ServerResponse, hostPeer?: Peer) => {
+    if (!req[DEVICE_ID]) return fallback(req, res, hostPeer);
     if (req.method !== 'POST') return reply(res, 405, { error: 'method_not_allowed' });
     const p = peer(), control = new AbortController();
     const signal = AbortSignal.any([control.signal, p.signal, lifetime.signal]);
