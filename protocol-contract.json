@@ -31,6 +31,7 @@
     "stream": ["$events", "session/follow", "workspace/follow"],
     "rpc": ["$events/result"]
   },
+  "phoneTransfers": ["remote-access/files/delivered", "remote-access/files/upload"],
   "phoneRpcs": [
     "agentPreset.list",
     "commands/execute",

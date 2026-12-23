@@ -2,7 +2,7 @@ import { decodePairingTestLink } from './pairing-fixture.mjs';
 import { secureRequest } from './secure-client.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -241,10 +241,41 @@ test('actual WebServer/Connection: plugin mounting, native auth, relay RPC and h
   ctx.plugin((await sdk('dsh-api-gateway')).default, { websocketHeartbeatIntervalMs: 20000, streamInboxBytes: 1024 * 1024 });
   ctx.typert.register((await metadata('dsh-api-session-controller')).TYPERT);
   const { TypertRemoteService } = await sdk('dsh-typert-protocol');
+  let received, submitted;
   ctx.plugin(class extends TypertRemoteService {
     constructor(c) { super(c, 'sessionController', { namespace: 'session' }); }
+    async *follow(request, signal) {
+      yield { type: 'snapshot', header: { id: 'relay-sdk', cwd: home, version: 1, createdAt: 1, isSeeded: false },
+        cursor: 2, records: [], hasMore: true, projections: { asOfSeq: 2, values: {} } };
+      await untilAbort(signal);
+    }
+    page(request) {
+      assert.equal(request.address.sessionId, 'relay-sdk');
+      assert.equal(request.beforeSeq, 2);
+      return { records: [{ type: 'event', event: { type: 'deliverables/presented', seq: 1, time: 2,
+        data: { turn: 1, callId: 'test', files: [{ path: 'result.txt' }] } } }], hasMore: false };
+    }
+    prompt(request) { submitted = request; return { accepted: true }; }
     list() { return { items: [{ sessionId: 'relay-sdk', updatedAt: 1, blank: false, running: false }] }; }
   });
+  if (newer) {
+    // Use the real staged-file service with an isolated receiver and an in-memory store.
+    const agent = { id: 'relay-sdk', session: { header: {} } };
+    ctx.provide('agents', { get: id => id === agent.id ? agent : undefined });
+    ctx.provide('commands', { registerFileReceiptResolver: () => () => {} });
+    ctx.provide('attachments', {
+      isAttachmentError: () => false,
+      async saveFileStream({ name, data }) {
+        const chunks = [];
+        for await (const chunk of data) chunks.push(chunk);
+        received = Buffer.concat(chunks);
+        return { attachmentId: 'sdk-file', name, bytes: received.length };
+      },
+    });
+    const { FileUploads } = await sdk('dsh-client-file-upload');
+    await ctx.plugin(FileUploads).await();
+    writeFileSync(join(home, 'result.txt'), 'result over the relay');
+  }
   const native = { kind: 'prefix', path: '/api', handler: (req, res, peer) => {
     const rejection = newer ? (peer === browserPeer ? undefined : 401) : ctx.connection.requestRejection(req);
     res.writeHead(rejection || 200); res.end(rejection ? 'unauthorized' : 'native browser');
@@ -336,6 +367,32 @@ test('actual WebServer/Connection: plugin mounting, native auth, relay RPC and h
   const result = await phone('/api/session.list', { type: 'client-request', rpcId: 'via-relay', method: 'session.list', payload: {} }, token);
   assert.equal(result.body.result.ok, true, JSON.stringify(result));
   assert.equal(result.body.result.value.items[0].sessionId, 'relay-sdk');
+  if (newer) {
+    assert.equal(description.capabilities.sessionFiles, true);
+    assert.equal(description.capabilities.deliveredFiles, true);
+    const upload = '/api/remote-access/files/upload?' + new URLSearchParams({ sessionId: 'relay-sdk', name: '记录 #1.bin' });
+    const type = { 'content-type': 'application/octet-stream' };
+    assert.equal((await phone(upload, Buffer.from('unpaired'), undefined, type)).status, 401);
+    assert.equal(received, undefined);
+    const bytes = randomBytes(3 * 1024 * 1024 + 17);
+    const receipt = await phone(upload, bytes, token, type);
+    assert.equal(receipt.status, 200, receipt.text);
+    assert.equal(receipt.body.name, '记录 #1.bin');
+    assert.equal(receipt.body.bytes, bytes.length);
+    assert.ok(bytes.equals(received));
+    const content = [{ type: 'file', receiptId: receipt.body.receiptId }];
+    const accepted = await phone('/api/session.prompt', { type: 'client-request', rpcId: 'upload-1', method: 'session.prompt',
+      payload: { sessionId: 'relay-sdk', mode: 'queue', content } }, token);
+    assert.equal(accepted.body.result.ok, true, accepted.text);
+    assert.deepEqual(submitted.content, content);
+    const route = '/api/remote-access/files/delivered';
+    const record = { sessionId: 'relay-sdk', seq: 1, index: 0 };
+    const info = await phone(route, { ...record, mode: 'info' }, token);
+    assert.equal(info.status, 200, info.text);
+    assert.equal(info.body.name, 'result.txt');
+    const output = await phone(route, { ...record, version: info.body.version, mode: 'download' }, token);
+    assert.equal(output.text, 'result over the relay');
+  }
   assert.equal((await phone('/api/remote-access/pair/code/generate', {}, token)).status, 401);
   await post(base + '/api/remote-access/access/settings', { allowConnections: false });
   assert.equal((await get('/api/session/list', 'fixture=browser')).status, 503, 'native auth must not bypass disabled remote access');

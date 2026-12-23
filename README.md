@@ -56,11 +56,21 @@ npm pack
 
 本机 `POST /api/remote-access/relay/pairing` 生成二维码和临时连接信息，不包含长期注册凭证。手机以一次性 ticket 调用 `pair/request`，电脑批准后再凭手机请求秘密领取独立凭证。仅允许电脑本机生成二维码，服务器不代替电脑批准手机。
 
-业务适配由 `modern.ts` 实现，经宿主 Gateway 校验参数及创建调用作用域。每个手机事件连接有自己的 Peer，审批应答与设备和连接相关联，不能代答其他设备的请求。旧宿主不挂载此适配层。
+业务 RPC 由 `modern.ts` 适配，经宿主 Gateway 校验参数及创建调用作用域。每个手机事件连接有自己的 Peer，审批应答与设备和连接相关联，不能代答其他设备的请求。旧宿主不挂载此适配层。
 
 `sync` 不执行离线任务，提交的离线操作明确返回 `offline_execution_not_supported`，避免把未执行的操作报告为成功。其他文件、设备信息及 MCP 辅助路由保留。
 
 更多迁移信息见 [协议说明](https://github.com/WILSONowo/dsh-remote/blob/main/docs/protocol.md)，可选测试配置见 [测试说明](docs/testing.md)。
+
+### 远程会话与文件（开发分支）
+
+手机按 `host.describe.capabilities` 中实际可用的功能显示操作。`promptQueue` 对应读取队列和按队列项 ID 撤回、转插话，`sessionFork` 对应按已核对的事件序号创建分叉。分叉会继承部分历史和排队状态，手机只有在新会话明确空闲时才自动重发。
+
+以下接口只接受安全通道中的已配对设备，使用普通文件传输格式。服务端不把文件内容塞进 JSON 或中转配置。
+
+- `sessionFiles` 支持 `POST /api/remote-access/files/upload?sessionId=…&name=…`。以 `application/octet-stream` 上传原始数据，单文件最大 64 MiB，宿主可有更低限制。文件交给 DSH 的 `fileUploads.uploadStream`，由宿主管理存储和会话专属回执。`session.prompt` 只带文件回执。取消发送不会删除宿主已经接收的附件。
+- `deliveredFiles` 支持 `POST /api/remote-access/files/delivered`。提交 `sessionId`、`seq`、`index` 与 `mode`。`info` 返回名称、大小、版本和下载上限。`preview` 读取至多前 256 KiB，`download` 整体下载至多 512 MiB，两者都要回传 `version`。打开文件前，从会话历史重查 `deliverables/presented` 及工作目录。版本变化返回 409。版本标记来自文件元数据，用于检查两次操作之间的变化。
+- 交付接口不接受客户端路径。仅允许会话工作目录内的普通文件，拒绝越界、链接、目录和网络共享路径。这个范围只针对交付接口，原有远程文件管理与会话控制权限保持不变。
 
 ## 连接与唤醒
 

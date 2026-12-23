@@ -126,7 +126,7 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
   try {
     const rpcs = [...routes.keys()].filter(k => k.startsWith('exact /api/')).map(k => k.slice('exact /api/'.length))
       .filter(p => !['events.mux', 'events.host', 'respond'].includes(p)).sort();
-    assert.deepEqual(rpcs, [...contract.phoneRpcs].sort(), 'phone RPCs differ from protocol-contract.json');
+    assert.deepEqual(rpcs, [...contract.phoneRpcs, ...contract.phoneTransfers].sort(), 'phone RPCs differ from protocol-contract.json');
 
     // Every phone RPC once, so each host endpoint behind it is recorded.
     const payloads = {
@@ -136,7 +136,7 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
       'host.listDirectory': { path: '/' }, 'commands/execute': { agentId: 's1', line: '/help' }, 'commands/list': { agentId: 's1' },
     };
     let history;
-    for (const rpc of rpcs) {
+    for (const rpc of contract.phoneRpcs) {
       const res = response();
       await routes.get('exact /api/' + rpc).handler(request('/api/' + rpc, { type: 'client-request', rpcId: 'r-' + rpc, method: rpc, payload: payloads[rpc] ?? { sessionId: 's1' } }), res);
       const body = JSON.parse(res.body);

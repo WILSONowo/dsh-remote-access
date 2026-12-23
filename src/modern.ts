@@ -4,11 +4,12 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { isAbsolute, join } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
+import { registerTransfers } from './transfers.js';
 import { DEVICE_ID, type Request, reply } from './security.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-// Compatibility carrier for DSH 0.2 and 0.3. All business calls go through
-// Typert validation and invocation scopes, never directly to host services.
+// Compatibility carrier for DSH 0.2 and 0.3. RPCs go through Typert validation
+// and invocation scopes. Raw upload streams use the native Session upload service.
 const RPCS = [
   'session.list', 'session.search', 'session.create', 'session.fork', 'session.history',
   'session.models', 'session.selectModel', 'session.prompt', 'session.cancel',
@@ -108,7 +109,13 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
   }
   // Pass only user-owned occurrences to the phone, never injected context, file bytes or host internals.
   const supports = (endpoint: string) => gateway.claimsEndpoint?.(endpoint) === true;
+  const uploader = () => {
+    try { return typeof ctx.get === 'function' ? ctx.get('fileUploads') : ctx.fileUploads; }
+    catch { return undefined; }
+  };
   const capabilities = () => ({
+    sessionFiles: typeof uploader()?.uploadStream === 'function',
+    deliveredFiles: supports('session/page'),
     sessionFork: supports('session/fork'),
     promptQueue: supports('session/state') && supports('session/updateQueue'),
   });
@@ -239,6 +246,19 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
     const routes = [...ctx.webServer.prefixes.values()].filter((r: any) => req.url?.startsWith(r.path)).sort((a: any, b: any) => b.path.length - a.path.length);
     return routes[0] ? (routes[0] as any).handler(req, res, hostPeer) : reply(res, 401, { error: 'device_token_required' });
   }
+  registerTransfers(register, lifetime.signal, uploader, async ({ sessionId, seq }, signal) => {
+    const p = peer();
+    try {
+      const address = { kind: 'session', sessionId };
+      const snapshot = await first(p, signal, 'session/follow', { request: { address, maxMessages: 1 } });
+      if (snapshot.header?.id !== sessionId || seq > snapshot.cursor) throw new Error('Missing declaration');
+      const find = (page: any) => page.records?.find((r: any) => r.type === 'event' && r.event?.seq === seq)?.event;
+      const event = find(snapshot) ?? find(await invoke(p, signal, 'session/page', {
+        request: { address, throughSeq: snapshot.cursor, beforeSeq: seq + 1, maxMessages: 4 },
+      }));
+      return { cwd: snapshot.header.cwd, event };
+    } finally { await release(p); }
+  });
   for (const method of RPCS) register({ kind: 'exact', path: '/api/' + method, handler: async (req: Request, res: ServerResponse, hostPeer?: Peer) => {
     if (!req[DEVICE_ID]) return fallback(req, res, hostPeer);
     if (req.method !== 'POST') return reply(res, 405, { error: 'method_not_allowed' });
