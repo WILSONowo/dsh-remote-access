@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 // Compatibility carrier for DSH 0.2 and 0.3. All business calls go through
 // Typert validation and invocation scopes, never directly to host services.
 const RPCS = [
-  'session.list', 'session.search', 'session.create', 'session.history',
+  'session.list', 'session.search', 'session.create', 'session.fork', 'session.history',
   'session.models', 'session.selectModel', 'session.prompt', 'session.cancel',
   'session.queue', 'session.updateQueue', 'session.rename', 'commands/execute', 'commands/list', 'skill.list',
   'workspace.list', 'workspace.create', 'workspace.archiveSession',
@@ -109,6 +109,7 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
   // Pass only user-owned occurrences to the phone, never injected context, file bytes or host internals.
   const supports = (endpoint: string) => gateway.claimsEndpoint?.(endpoint) === true;
   const capabilities = () => ({
+    sessionFork: supports('session/fork'),
     promptQueue: supports('session/state') && supports('session/updateQueue'),
   });
   async function userQueue(p: Peer, signal: AbortSignal, sessionId: string) {
@@ -130,6 +131,28 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
     switch (method) {
       case 'session.list': return invoke(p, signal, 'session/list', { _request: request });
       case 'session.prompt': return invoke(p, signal, 'session/prompt', { request: { ...request, requestId: rpcId } });
+      case 'session.fork': {
+        const { atSeq, sessionId } = request;
+        if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(atSeq) || atSeq < 0) {
+          throw new Error('A valid session and exact event are required');
+        }
+        const child = await invoke(p, signal, 'session/fork', { request: { sessionId, atSeq } });
+        if (!child?.sessionId || child.sessionId === sessionId) throw new Error('Missing fork identity');
+        // A branch can inherit queued inputs. Never remove them or post into an ambiguous queue.
+        // An error after the fork must not hide the new identity and encourage a duplicate fork.
+        let queueState = 'unknown';
+        try {
+          const target = { request: { sessionId: child.sessionId } };
+          const inbox = (await invoke(p, signal, 'session/projections', target))?.values?.inbox;
+          if (Array.isArray(inbox?.['next-turn']) && Array.isArray(inbox['next-step'])) {
+            queueState = inbox['next-turn'].length || inbox['next-step'].length ? 'pending' : 'clear';
+          } else if (supports('session/state')) {
+            const state = await invoke(p, signal, 'session/state', target);
+            if (Array.isArray(state?.queue)) queueState = state.running || state.queue.length ? 'pending' : 'clear';
+          }
+        } catch { /* caller opens the child with a draft for manual review */ }
+        return { sessionId: child.sessionId, queueState };
+      }
       case 'session.queue': return { items: await userQueue(p, signal, request.sessionId) };
       case 'session.updateQueue': {
         const { sessionId, itemId, kind } = request;

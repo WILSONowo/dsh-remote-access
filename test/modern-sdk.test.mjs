@@ -59,6 +59,7 @@ test('real Gateway + generated schemas: mobile RPC, history, WS, interactions an
     constructor(c) { super(c, 'sessionController', { namespace: 'session' }); }
     list(request) { calls.push({ method: 'list', request, principal: this.ctx.invocation.peer.principal }); return { items: [{ sessionId: 's1', updatedAt: 1002, running: false, blank: false }] }; }
     create() { calls.push({ method: 'create' }); return { sessionId: 's1' }; }
+    fork(request) { calls.push({ method: 'fork', request }); return { sessionId: 'forked' }; }
     prompt(request) { calls.push({ method: 'prompt', request }); return { accepted: true }; }
     state() { return { cursor: 2, running: true, active: true, pendingInput: [], queue: [
       { id: 'm1', placement: 'queued', rpcId: 'req-test', content: [{ type: 'text', text: 'hello' }] },
@@ -155,6 +156,10 @@ test('real Gateway + generated schemas: mobile RPC, history, WS, interactions an
   await rpc('session.prompt', { sessionId: 's1', mode: 'queue', content: [{ type: 'text', text: 'hello' }] });
   assert.equal(calls.find(x => x.method === 'prompt').request.requestId, 'req-test');
   if (newer) {
+    assert.equal((await rpc('host.describe')).capabilities.sessionFork, true);
+    assert.deepEqual(await rpc('session.fork', { sessionId: 's1', atSeq: 1, origin: 'side' }),
+      { sessionId: 'forked', queueState: 'pending' });
+    assert.deepEqual(calls.find(x => x.method === 'fork').request, { sessionId: 's1', atSeq: 1 });
     assert.equal((await rpc('host.describe')).capabilities.promptQueue, true);
     assert.equal((await rpc('session.queue', { sessionId: 's1' })).items[0].rpcId, 'req-test');
     await rpc('session.updateQueue', { sessionId: 's1', itemId: 'm1', kind: 'remove' });

@@ -48,6 +48,7 @@ function fakeHost() {
     'session/projections': { values: {} },
     'session/page': { records: events.slice(0, 2).map(event => ({ type: 'event', event })), hasMore: false },
     'session/create': { sessionId: 's9' },
+    'session/fork': { sessionId: 'child' },
   };
   async function* stream(endpoint, args, signal) {
     if (endpoint === 'session/follow') {
@@ -129,6 +130,7 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
 
     // Every phone RPC once, so each host endpoint behind it is recorded.
     const payloads = {
+      'session.fork': { sessionId: 's1', atSeq: 0 },
       'session.updateQueue': { sessionId: 's1', itemId: 'm1', kind: 'steer' },
       'session.history': { sessionId: 's1' }, 'session.models': { sessionId: 's1' },
       'host.listDirectory': { path: '/' }, 'commands/execute': { agentId: 's1', line: '/help' }, 'commands/list': { agentId: 's1' },
@@ -139,6 +141,7 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
       await routes.get('exact /api/' + rpc).handler(request('/api/' + rpc, { type: 'client-request', rpcId: 'r-' + rpc, method: rpc, payload: payloads[rpc] ?? { sessionId: 's1' } }), res);
       const body = JSON.parse(res.body);
       if (rpc !== 'host.describe') assert.equal(body.result?.ok, true, `${rpc}: ${res.body}`);
+      if (rpc === 'session.fork') assert.deepEqual(body.result.value, { sessionId: 'child', queueState: 'unknown' });
       if (rpc === 'session.queue') assert.deepEqual(body.result.value.items, [
         { id: 'm1', placement: 'queued', rpcId: 'request-1', text: 'later', attachments: true },
       ]);
@@ -154,6 +157,34 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
       const method = 'session.updateQueue';
       await routes.get('exact /api/' + method).handler(request('/api/' + method, {
         type: 'client-request', rpcId: 'reject', method, payload: { sessionId: 's1', itemId, kind },
+      }), res);
+      assert.equal(JSON.parse(res.body).result.ok, false);
+    }
+    {
+      const method = 'session.fork', original = ctx.typertGateway.invoke;
+      try {
+        for (const [inbox, expected] of [
+          [{ 'next-step': [], 'next-turn': [] }, 'clear'],
+          [{ 'next-step': [], 'next-turn': [{ id: 'q' }] }, 'pending'],
+          [null, 'unknown'],
+        ]) {
+          ctx.typertGateway.invoke = async input => {
+            if (input.method !== 'projections') return original(input);
+            if (inbox === null) throw new Error('read unavailable after fork');
+            return { values: { inbox } };
+          };
+          const res = response();
+          await routes.get('exact /api/' + method).handler(request('/api/' + method, {
+            type: 'client-request', rpcId: 'branch', method, payload: { sessionId: 's1', atSeq: 2 },
+          }), res);
+          assert.deepEqual(JSON.parse(res.body).result.value, { sessionId: 'child', queueState: expected });
+        }
+      } finally { ctx.typertGateway.invoke = original; }
+    }
+    for (const atSeq of [null, -1, 1.5, '0', undefined]) {
+      const res = response(), method = 'session.fork';
+      await routes.get('exact /api/' + method).handler(request('/api/' + method, {
+        type: 'client-request', rpcId: 'invalid', method, payload: { sessionId: 's1', atSeq },
       }), res);
       assert.equal(JSON.parse(res.body).result.ok, false);
     }
