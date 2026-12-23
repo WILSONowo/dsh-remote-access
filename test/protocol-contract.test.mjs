@@ -38,6 +38,10 @@ function fakeHost() {
   const used = { invoke: new Set(), stream: new Set(), rpc: new Set() };
   const until = signal => new Promise(r => signal.aborted ? r() : signal.addEventListener('abort', r, { once: true }));
   const invokeResults = {
+    'session/state': { queue: [
+      { id: 'internal', placement: 'context', content: [{ type: 'text', text: 'private' }] },
+      { id: 'm1', placement: 'queued', rpcId: 'request-1', content: [{ type: 'text', text: 'later' }, { type: 'image', data: 'private' }] },
+    ] },
     'session/list': { items: [{ sessionId: 's1', updatedAt: 1006, running: false, blank: false }] },
     'session/modelCatalog': { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] },
     'models/catalog': { default: { provider: 'new', model: 'm' }, routableProviders: ['new'], groups: [], failures: [] },
@@ -125,6 +129,7 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
 
     // Every phone RPC once, so each host endpoint behind it is recorded.
     const payloads = {
+      'session.updateQueue': { sessionId: 's1', itemId: 'm1', kind: 'steer' },
       'session.history': { sessionId: 's1' }, 'session.models': { sessionId: 's1' },
       'host.listDirectory': { path: '/' }, 'commands/execute': { agentId: 's1', line: '/help' }, 'commands/list': { agentId: 's1' },
     };
@@ -134,12 +139,23 @@ test('protocol contract: host endpoints, phone RPCs and frames match protocol-co
       await routes.get('exact /api/' + rpc).handler(request('/api/' + rpc, { type: 'client-request', rpcId: 'r-' + rpc, method: rpc, payload: payloads[rpc] ?? { sessionId: 's1' } }), res);
       const body = JSON.parse(res.body);
       if (rpc !== 'host.describe') assert.equal(body.result?.ok, true, `${rpc}: ${res.body}`);
+      if (rpc === 'session.queue') assert.deepEqual(body.result.value.items, [
+        { id: 'm1', placement: 'queued', rpcId: 'request-1', text: 'later', attachments: true },
+      ]);
       if (rpc === 'session.history') history = body.result.value;
     }
     {
       const res = response();
       await routes.get('exact /api/session.history').handler(request('/api/session.history', { type: 'client-request', rpcId: 'r-page', method: 'session.history', payload: { sessionId: 's1', beforeSeq: 3, maxMessages: 2 } }), res);
       assert.equal(JSON.parse(res.body).result.ok, true);
+    }
+    for (const [itemId, kind] of [['internal', 'remove'], ['m1', 'edit']]) {
+      const res = response();
+      const method = 'session.updateQueue';
+      await routes.get('exact /api/' + method).handler(request('/api/' + method, {
+        type: 'client-request', rpcId: 'reject', method, payload: { sessionId: 's1', itemId, kind },
+      }), res);
+      assert.equal(JSON.parse(res.body).result.ok, false);
     }
     checkFixture('history-page.json', history);
     ctx.typertGateway.claimsEndpoint = endpoint => endpoint === 'models/catalog';

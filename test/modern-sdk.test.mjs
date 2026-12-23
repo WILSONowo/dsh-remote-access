@@ -60,6 +60,10 @@ test('real Gateway + generated schemas: mobile RPC, history, WS, interactions an
     list(request) { calls.push({ method: 'list', request, principal: this.ctx.invocation.peer.principal }); return { items: [{ sessionId: 's1', updatedAt: 1002, running: false, blank: false }] }; }
     create() { calls.push({ method: 'create' }); return { sessionId: 's1' }; }
     prompt(request) { calls.push({ method: 'prompt', request }); return { accepted: true }; }
+    state() { return { cursor: 2, running: true, active: true, pendingInput: [], queue: [
+      { id: 'm1', placement: 'queued', rpcId: 'req-test', content: [{ type: 'text', text: 'hello' }] },
+    ] }; }
+    updateQueue(request) { calls.push({ method: 'updateQueue', request }); return { accepted: true }; }
     modelCatalog() { calls.push({ method: 'modelCatalog' }); return { default: { provider: 'test', model: 'test' }, routableProviders: ['test'], groups: [], failures: [] }; }
     projections(request) { calls.push({ method: 'projections', request }); return { kind: 'sequenced', asOfSeq: 2, values: { modelSelection: { next: { provider: 'offline', model: 'custom' } } } }; }
     page(request) { calls.push({ method: 'page', request }); return { records: durable.filter(e => e.seq < request.beforeSeq).map(event => ({ type: 'event', event })), hasMore: false }; }
@@ -150,6 +154,12 @@ test('real Gateway + generated schemas: mobile RPC, history, WS, interactions an
   assert.equal(calls.find(x => x.method === 'page').request.throughSeq, 2);
   await rpc('session.prompt', { sessionId: 's1', mode: 'queue', content: [{ type: 'text', text: 'hello' }] });
   assert.equal(calls.find(x => x.method === 'prompt').request.requestId, 'req-test');
+  if (newer) {
+    assert.equal((await rpc('host.describe')).capabilities.promptQueue, true);
+    assert.equal((await rpc('session.queue', { sessionId: 's1' })).items[0].rpcId, 'req-test');
+    await rpc('session.updateQueue', { sessionId: 's1', itemId: 'm1', kind: 'remove' });
+    assert.deepEqual(calls.at(-1).request, { sessionId: 's1', itemId: 'm1', action: { kind: 'remove' } });
+  }
   const socket = new WebSocket(url.replace('http:', 'ws:') + '/api/events.mux', { headers: { Authorization: 'Bearer ' + token } });
   t.after(() => socket.terminate());
   const frames = []; socket.on('message', data => frames.push(JSON.parse(data)));

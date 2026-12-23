@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 const RPCS = [
   'session.list', 'session.search', 'session.create', 'session.history',
   'session.models', 'session.selectModel', 'session.prompt', 'session.cancel',
-  'session.rename', 'commands/execute', 'commands/list', 'skill.list',
+  'session.queue', 'session.updateQueue', 'session.rename', 'commands/execute', 'commands/list', 'skill.list',
   'workspace.list', 'workspace.create', 'workspace.archiveSession',
   'workspace.unarchiveSession', 'workspace.insertSessionBefore',
   'agentPreset.list', 'host.listDirectory',
@@ -106,11 +106,41 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
       return result.value;
     } finally { control.abort(); await it.return?.(); }
   }
+  // Pass only user-owned occurrences to the phone, never injected context, file bytes or host internals.
+  const supports = (endpoint: string) => gateway.claimsEndpoint?.(endpoint) === true;
+  const capabilities = () => ({
+    promptQueue: supports('session/state') && supports('session/updateQueue'),
+  });
+  async function userQueue(p: Peer, signal: AbortSignal, sessionId: string) {
+    const state = await invoke(p, signal, 'session/state', { request: { sessionId } });
+    if (!Array.isArray(state?.queue)) return null; // No live Agent is not proof of an empty inbox.
+    return state.queue.filter((entry: any) =>
+      typeof entry?.id === 'string' && (entry.placement === 'queued' || entry.placement === 'steering')
+    ).map((entry: any) => {
+      const parts: any[] = Array.isArray(entry.content) ? entry.content : [];
+      return {
+        id: entry.id, placement: entry.placement, rpcId: entry.rpcId,
+        text: parts.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join(''),
+        attachments: parts.some(part => part?.type !== 'text'),
+      };
+    });
+  }
   async function translate(method: string, payload: any, rpcId: string, p: Peer, signal: AbortSignal) {
     const request = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
     switch (method) {
       case 'session.list': return invoke(p, signal, 'session/list', { _request: request });
       case 'session.prompt': return invoke(p, signal, 'session/prompt', { request: { ...request, requestId: rpcId } });
+      case 'session.queue': return { items: await userQueue(p, signal, request.sessionId) };
+      case 'session.updateQueue': {
+        const { sessionId, itemId, kind } = request;
+        if (kind !== 'remove' && kind !== 'steer') throw new Error('Invalid queue action');
+        const items = await userQueue(p, signal, sessionId);
+        if (!items) throw Object.assign(new Error('Queue unavailable'), { code: 'session/queue-unavailable' });
+        if (!items.some((item: any) => item.id === itemId)) {
+          throw Object.assign(new Error('No longer queued'), { code: 'session/queue-item-not-found' });
+        }
+        return invoke(p, signal, 'session/updateQueue', { request: { sessionId, itemId, action: { kind } } });
+      }
       case 'session.history': {
         const address = { kind: 'session', sessionId: request.sessionId };
         const snapshot = await first(p, signal, 'session/follow', { request: { address, maxMessages: request.maxMessages ?? 15 } });
@@ -207,7 +237,7 @@ export function createModernAdapter(ctx: any, register: (route: any) => void) {
     if (req.method !== 'POST') return reply(res, 405, { error: 'method_not_allowed' });
     try {
       const body = await readEnvelope(req);
-      reply(res, 200, { type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: { protocol: 'dsh-remote-v3', hostProtocol: 'typert', pairingRequired: true, version: hostVersion, hostVerified: hostVerified(hostVersion) } } });
+      reply(res, 200, { type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: { protocol: 'dsh-remote-v3', hostProtocol: 'typert', pairingRequired: true, capabilities: capabilities(), version: hostVersion, hostVerified: hostVerified(hostVersion) } } });
     } catch { reply(res, 400, { error: 'invalid_request' }); }
   }});
 
